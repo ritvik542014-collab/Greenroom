@@ -1,0 +1,278 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Greenroom – local music, heard first</title>
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* 1. DESIGN TOKENS: change the whole look from here */
+:root{--ink:#161a17;--mut:#68716b;--line:#e3e7e4;--g:#1f7a4d;--bg:#fff}
+*{box-sizing:border-box;margin:0}
+body{font:16px/1.6 "Instrument Sans",system-ui,sans-serif;color:var(--ink);background:var(--bg)}
+a{color:inherit}
+:focus-visible{outline:2px solid var(--g);outline-offset:2px}
+.col{max-width:700px;margin:0 auto;padding:0 20px}
+header .col{display:flex;justify-content:space-between;align-items:center;padding-top:22px;padding-bottom:22px}
+.logo{font-weight:600;font-size:1.9rem;letter-spacing:-.02em;text-decoration:none;color:var(--g)}
+nav a{margin-left:22px;text-decoration:none;color:var(--mut)}
+nav a:hover{color:var(--ink)}
+main{padding:36px 20px 80px}
+h1{font-size:clamp(1.9rem,5vw,2.6rem);line-height:1.15;font-weight:600;letter-spacing:-.02em}
+h2{font-size:1.1rem;font-weight:600;margin:40px 0 12px}
+.lead{color:var(--mut);margin:10px 0 28px}
+.meta{color:var(--mut);font-size:.95rem}
+.bar{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:8px}
+input,select,textarea{font:inherit;padding:9px 12px;border:1px solid var(--line);border-radius:8px;background:#fff;color:var(--ink)}
+input:focus,select:focus,textarea:focus{border-color:var(--g)}
+.bar input{flex:1 1 200px}
+.row{display:flex;justify-content:space-between;gap:16px;padding:18px 0;border-bottom:1px solid var(--line);text-decoration:none}
+.row:hover h3{color:var(--g)}
+.row h3{font-size:1.15rem;font-weight:600}
+.stats{text-align:right;color:var(--mut);font-size:.9rem;white-space:nowrap}
+.empty{color:var(--mut);padding:28px 0}
+.back{color:var(--mut);text-decoration:none;font-size:.95rem;display:inline-block;margin-bottom:18px}
+.bio{margin:16px 0 8px}
+.track{padding:12px 0;border-bottom:1px solid var(--line)}
+.tt{display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;font-weight:500}
+audio{width:100%;height:40px}
+.like{border:1px solid var(--line);background:#fff;border-radius:999px;padding:3px 12px;cursor:pointer;font:inherit;font-size:.9rem}
+.like:hover:not(:disabled){border-color:var(--g);color:var(--g)}
+.like:disabled{color:var(--g);cursor:default}
+.links{list-style:none;padding:0;display:flex;gap:18px;flex-wrap:wrap;margin-bottom:14px}
+.links a{color:var(--g)}
+iframe{width:100%;border:0;border-radius:12px;margin-bottom:12px}
+form{display:grid;gap:14px}
+label{display:grid;gap:4px;font-weight:500;font-size:.95rem}
+.checks{display:flex;gap:16px;flex-wrap:wrap}
+.checks label{display:flex;gap:6px;align-items:center;font-weight:400}
+.btn{background:var(--g);color:#fff;border:0;border-radius:8px;padding:11px 20px;font:600 1rem inherit;font-family:inherit;cursor:pointer;justify-self:start}
+.btn:hover{background:var(--ink)}
+.err{color:#b3261e;min-height:1.4em;font-size:.95rem}
+.chk{display:flex;gap:6px;align-items:center;font-weight:400;flex:1 1 100%}
+.nextgig{color:var(--g);font-weight:500}
+.gig{display:flex;gap:16px;padding:10px 0;border-bottom:1px solid var(--line)}
+.gig span{min-width:56px;font-weight:600;color:var(--g)}
+.gigin{display:grid;grid-template-columns:160px 1fr;gap:10px}
+@media(max-width:480px){.gigin{grid-template-columns:1fr}}
+#toast{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);background:var(--ink);color:#fff;padding:10px 20px;border-radius:999px;opacity:0;pointer-events:none;transition:opacity .2s}
+#toast.on{opacity:1}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<header><div class="col">
+  <a class="logo" href="#/">Greenroom</a>
+  <nav aria-label="Main"><a href="#/">Discover</a><a href="#/join">Join</a></nav>
+</div></header>
+<main class="col" id="app"></main>
+<div id="toast" role="status"></div>
+
+<script>
+/* ---------- 2. HELPERS ---------- */
+const $ = id => document.getElementById(id);
+const app = $("app");
+const esc = s => String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); // stops XSS
+function toast(t){ const el=$("toast"); el.textContent=t; el.classList.add("on"); setTimeout(()=>el.classList.remove("on"),2200); }
+const safe = u => { try { return /^https?:$/.test(new URL(u).protocol); } catch { return false; } }; // only http(s) links
+const getLiked = () => { try { return JSON.parse(localStorage.getItem("liked")||"[]"); } catch { return []; } };
+const iso = t => new Date(t - new Date().getTimezoneOffset()*60000).toISOString().slice(0,10);   // timestamp -> "YYYY-MM-DD"
+const fmt = d => new Date(d+"T00:00").toLocaleDateString("en-IN",{day:"numeric",month:"short"});  // "YYYY-MM-DD" -> "5 Dec"
+const gigsIn = (m, days=3650) => (m.gigs||[])                                                      // upcoming gigs within N days, soonest first
+  .filter(g => g.date >= iso(Date.now()) && g.date <= iso(Date.now()+days*864e5))
+  .sort((a,b) => a.date.localeCompare(b.date));
+
+/* ---------- 3. STORAGE: IndexedDB (can hold audio files, localStorage cannot) ---------- */
+const DB = new Promise((res, rej) => {
+  const r = indexedDB.open("greenroom2", 1);
+  r.onupgradeneeded = () => r.result.createObjectStore("m", {keyPath:"id"});
+  r.onsuccess = () => res(r.result);
+  r.onerror = () => rej(r.error);
+});
+async function tx(mode, fn){
+  const db = await DB;
+  return new Promise((res, rej) => {
+    const t = db.transaction("m", mode), rq = fn(t.objectStore("m"));
+    t.oncomplete = () => res(rq.result);
+    t.onerror = () => rej(t.error);
+  });
+}
+const all = () => tx("readonly", s => s.getAll());
+const get = id => tx("readonly", s => s.get(id));
+const save = m => tx("readwrite", s => s.put(m));
+
+/* ---------- 4. SAMPLE DATA (a tiny generated melody so demo tracks are playable) ---------- */
+function makeWav(notes){
+  const sr=8000, dur=.35, n=Math.floor(notes.length*sr*dur), buf=new ArrayBuffer(44+n*2), v=new DataView(buf);
+  const w=(o,s)=>[...s].forEach((c,i)=>v.setUint8(o+i,c.charCodeAt(0)));
+  w(0,"RIFF"); v.setUint32(4,36+n*2,true); w(8,"WAVEfmt "); v.setUint32(16,16,true); v.setUint16(20,1,true);
+  v.setUint16(22,1,true); v.setUint32(24,sr,true); v.setUint32(28,sr*2,true); v.setUint16(32,2,true); v.setUint16(34,16,true);
+  w(36,"data"); v.setUint32(40,n*2,true);
+  for(let i=0;i<n;i++){ const t=i/sr, f=notes[Math.floor(t/dur)], env=1-(t%dur)/dur; v.setInt16(44+i*2, Math.sin(2*Math.PI*f*t)*env*9000, true); }
+  return new Blob([buf],{type:"audio/wav"});
+}
+async function seed(){
+  if((await all()).length) return;
+  const tr = (title, notes) => ({title, blob:makeWav(notes), plays:0, likes:0});
+  const now = Date.now();
+  const data = [
+    ["aarav-sethi","Aarav Sethi","Lead guitar","Rock","Chandigarh","Plays covers and originals. Looking for a drummer.",["Bookings","Collaborations"],[tr("Sample riff",[330,392,440,392,330,294])]],
+    ["meher-kaur","Meher Kaur","Vocals","Folk","Amritsar","Folk songs in Punjabi and Hindi, recorded at home.",["Just sharing"],[tr("Morning song",[262,294,330,392,330,294]),tr("Evening song",[392,349,330,294,262,294])]],
+    ["night-owls","The Night Owls","Jazz trio","Jazz","Jalandhar","Piano, bass and drums. Cafés and private events.",["Bookings"],[tr("Late set",[294,349,440,523,440,349])]],
+    ["harman-gill","Harman Gill","Tabla","Folk","Patiala","Accompanist for singers and bands.",["Collaborations","Bookings"],[tr("Short loop",[196,196,262,196,220,262])]],
+    ["simran-bajwa","Simran Bajwa","Violin","Classical","Chandigarh","Student of classical violin, just starting to share recordings.",["Just sharing"],[tr("Practice take",[440,494,523,587,523,494])]]
+  ];
+  const gigsFor = {
+    "aarav-sethi":[[5,"The Garage Café, Chandigarh"],[19,"College fest, main stage"]],
+    "night-owls":[[2,"Studio 9, Jalandhar"],[40,"Winter jazz night"]],
+    "harman-gill":[[12,"Open mic, Patiala"]]
+  };
+  for(const [i,d] of data.entries())
+    await save({id:d[0],name:d[1],role:d[2],genre:d[3],city:d[4],bio:d[5],open:d[6],links:{},tracks:d[7],created:now-i*86400000,
+      gigs:(gigsFor[d[0]]||[]).map(([n,v]) => ({date:iso(now+n*864e5), venue:v}))});
+}
+
+/* ---------- 5. EMBEDS: turn pasted links into players ---------- */
+function embed(u){
+  if(!safe(u)) return "";
+  const x = new URL(u);
+  if(x.hostname.endsWith("spotify.com")) return `<iframe src="https://open.spotify.com/embed${esc(x.pathname)}" height="152" loading="lazy" allow="encrypted-media" title="Spotify player"></iframe>`;
+  const v = x.searchParams.get("v");
+  if(x.hostname.endsWith("youtube.com") && v) return `<iframe src="https://www.youtube.com/embed/${encodeURIComponent(v)}" height="220" loading="lazy" allowfullscreen title="YouTube player"></iframe>`;
+  return "";
+}
+
+/* ---------- 6. VIEWS ---------- */
+const plays = m => m.tracks.reduce((a,t)=>a+t.plays,0);
+const likes = m => m.tracks.reduce((a,t)=>a+t.likes,0);
+
+function discover(ms){
+  const genres = [...new Set(ms.map(m=>m.genre))].sort();
+  app.innerHTML = `<h1>Local music, heard first.</h1>
+    <p class="lead">Listen to musicians near you. Contact the ones who are open to bookings.</p>
+    <div class="bar">
+      <input id="q" type="search" placeholder="Search name, instrument or city" aria-label="Search">
+      <select id="g" aria-label="Genre"><option value="">All genres</option>${genres.map(g=>`<option>${esc(g)}</option>`).join("")}</select>
+      <select id="s" aria-label="Sort"><option value="new">Just joined</option><option value="plays">Most played</option></select>
+      <label class="chk"><input id="gm" type="checkbox"> Gigs in the next 30 days</label>
+    </div><div id="list"></div>`;
+  const draw = () => {
+    const q=$("q").value.toLowerCase(), g=$("g").value, s=$("s").value, gm=$("gm").checked;
+    const list = ms
+      .filter(m => (!g||m.genre===g) && (!gm||gigsIn(m,30).length) && [m.name,m.role,m.city,m.genre].join(" ").toLowerCase().includes(q))
+      .sort((a,b) => s==="plays" ? plays(b)-plays(a) : b.created-a.created);
+    $("list").innerHTML = list.length ? list.map(m => `
+      <a class="row" href="#/m/${esc(m.id)}">
+        <div><h3>${esc(m.name)}</h3>
+        <div class="meta">${esc(m.role)} · ${esc(m.genre)} · ${esc(m.city)}</div>
+        <div class="meta">Open to: ${esc(m.open.join(", ")||"nothing yet")}</div>${gigsIn(m,30)[0] ? `<div class="meta nextgig">Next gig: ${fmt(gigsIn(m,30)[0].date)} · ${esc(gigsIn(m,30)[0].venue)}</div>` : ""}</div>
+        <div class="stats">${plays(m)} plays<br>${likes(m)} likes</div>
+      </a>`).join("") : `<p class="empty">No one matches that yet. Try fewer words, or <a href="#/join">create a profile</a>.</p>`;
+  };
+  ["q","g","s","gm"].forEach(i => $(i).addEventListener("input", draw));
+  draw();
+}
+
+function profile(m){
+  if(!m){ app.innerHTML = `<p class="empty">Profile not found. <a href="#/">Back to discover</a></p>`; return; }
+  const liked = getLiked();
+  const links = [["Spotify",m.links.spotify],["YouTube Music",m.links.ytm],["Other",m.links.other]].filter(l => safe(l[1]));
+  app.innerHTML = `<a class="back" href="#/">← Discover</a>
+    <h1>${esc(m.name)}</h1>
+    <div class="meta">${esc(m.role)} · ${esc(m.genre)} · ${esc(m.city)}</div>
+    <p class="bio">${esc(m.bio)}</p>
+    <div class="meta">Open to: ${esc(m.open.join(", ")||"nothing yet")}</div>
+    <h2>Listen</h2>
+    ${m.tracks.length ? m.tracks.map((t,i) => `
+      <div class="track"><div class="tt">${esc(t.title)}
+        <button class="like" data-i="${i}" ${liked.includes(m.id+":"+i)?"disabled":""}>♥ ${t.likes}</button></div>
+        <audio controls preload="none" data-i="${i}" src="${URL.createObjectURL(t.blob)}"></audio></div>`).join("")
+      : `<p class="empty">No tracks uploaded yet.</p>`}
+    ${gigsIn(m).length ? `<h2>Upcoming gigs</h2>${gigsIn(m).map(g => `<div class="gig"><span>${fmt(g.date)}</span>${esc(g.venue)}</div>`).join("")}` : ""}
+    ${links.length ? `<h2>Find them elsewhere</h2>${embed(m.links.spotify)}${embed(m.links.ytm)}
+      <ul class="links">${links.map(l=>`<li><a href="${esc(l[1])}" target="_blank" rel="noopener">${l[0]}</a></li>`).join("")}</ul>` : ""}
+    ${m.open.includes("Bookings") ? `<h2>Book ${esc(m.name)}</h2>
+      <form id="book">
+        <label>Your name<input required></label>
+        <label>Event type<select><option>Wedding</option><option>College fest</option><option>Café or restaurant</option><option>Private party</option><option>Other</option></select></label>
+        <label>Date<input type="date" required></label>
+        <label>Message<textarea rows="3"></textarea></label>
+        <button class="btn">Send enquiry</button>
+      </form>` : ""}`;
+}
+
+function joinView(){
+  app.innerHTML = `<h1>Create your profile</h1>
+    <p class="lead">Free, and it takes a minute. Your profile goes live as soon as you save it.</p>
+    <form id="join" novalidate>
+      <label>Name or band name<input id="n" required></label>
+      <label>Instrument or role<input id="r" required placeholder="Vocals, bass, tabla…"></label>
+      <label>Genre<select id="ge"><option>Rock</option><option>Folk</option><option>Jazz</option><option>Pop</option><option>Hip-hop</option><option>Classical</option><option>Other</option></select></label>
+      <label>City<input id="c" required></label>
+      <label>Short bio<textarea id="b" rows="3"></textarea></label>
+      <fieldset class="checks" style="border:0;padding:0"><legend style="font-weight:500;margin-bottom:6px">Open to</legend>
+        <label><input type="checkbox" name="open" value="Bookings"> Bookings</label>
+        <label><input type="checkbox" name="open" value="Collaborations"> Collaborations</label>
+        <label><input type="checkbox" name="open" value="Just sharing" checked> Just sharing</label>
+      </fieldset>
+      <label>Sample songs (up to 3 audio files, 10 MB each)<input id="f" type="file" accept="audio/*" multiple></label>
+      <fieldset style="border:0;padding:0;display:grid;gap:8px"><legend style="font-weight:500;margin-bottom:6px">Upcoming gigs (optional)</legend>
+        <div class="gigin"><input id="g1d" type="date" aria-label="Gig 1 date"><input id="g1v" placeholder="Venue and city" aria-label="Gig 1 venue"></div>
+        <div class="gigin"><input id="g2d" type="date" aria-label="Gig 2 date"><input id="g2v" placeholder="Venue and city" aria-label="Gig 2 venue"></div>
+      </fieldset>
+      <label>Spotify link<input id="sp" type="url" placeholder="https://open.spotify.com/…"></label>
+      <label>YouTube Music link<input id="yt" type="url" placeholder="https://music.youtube.com/watch?v=…"></label>
+      <label>Other link (Instagram, SoundCloud…)<input id="ot" type="url"></label>
+      <div class="err" id="err" role="alert"></div>
+      <button class="btn">Create profile</button>
+    </form>`;
+}
+
+/* ---------- 7. EVENTS (delegation: one listener on #app handles everything inside it) ---------- */
+app.addEventListener("click", async e => {
+  const b = e.target.closest(".like"); if(!b) return;
+  const id = location.hash.slice(4), i = +b.dataset.i, m = await get(id);
+  m.tracks[i].likes++; await save(m);
+  const liked = getLiked(); liked.push(id+":"+i);
+  try { localStorage.setItem("liked", JSON.stringify(liked)); } catch {}
+  b.textContent = "♥ " + m.tracks[i].likes; b.disabled = true;
+});
+app.addEventListener("play", async e => {            // "play" doesn't bubble, so we listen in the capture phase
+  const a = e.target; if(!a.matches("audio") || a.dataset.counted) return;
+  a.dataset.counted = 1;                              // count one play per page view
+  const m = await get(location.hash.slice(4)); m.tracks[+a.dataset.i].plays++; await save(m);
+}, true);
+app.addEventListener("submit", async e => {
+  e.preventDefault();
+  if(e.target.id === "book"){ toast("Enquiry sent (demo: nothing is emailed)"); e.target.reset(); return; }
+  if(e.target.id !== "join") return;
+  const err = $("err"), name = $("n").value.trim(), role = $("r").value.trim(), city = $("c").value.trim();
+  const files = [...$("f").files].slice(0,3);
+  if(!name || !role || !city){ err.textContent = "Enter your name, what you play and your city."; return; }
+  if(files.some(f => f.size > 10*1024*1024)){ err.textContent = "Each song must be under 10 MB."; return; }
+  const id = name.toLowerCase().replace(/[^a-z0-9]+/g,"-").replace(/^-|-$/g,"") + "-" + Date.now().toString(36).slice(-3);
+  await save({
+    id, name, role, city, genre:$("ge").value, bio:$("b").value.trim(),
+    open:[...document.querySelectorAll("[name=open]:checked")].map(c=>c.value),
+    links:{spotify:$("sp").value.trim(), ytm:$("yt").value.trim(), other:$("ot").value.trim()},
+    gigs:[1,2].map(i => ({date:$("g"+i+"d").value, venue:$("g"+i+"v").value.trim()})).filter(g => g.date && g.venue),
+    tracks:files.map(f => ({title:f.name.replace(/\.[^.]+$/,""), blob:f, plays:0, likes:0})),
+    created:Date.now()
+  });
+  location.hash = "#/m/" + id;
+  toast("Profile created");
+});
+
+/* ---------- 8. ROUTER: the URL hash decides which view to show ---------- */
+async function route(){
+  const h = location.hash.slice(1) || "/";
+  window.scrollTo(0,0);
+  if(h.startsWith("/m/")) profile(await get(h.slice(3)));
+  else if(h === "/join") joinView();
+  else discover(await all());
+}
+addEventListener("hashchange", route);
+seed().then(route);
+</script>
+</body>
+</html>
